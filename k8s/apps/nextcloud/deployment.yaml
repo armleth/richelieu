@@ -17,10 +17,12 @@ spec:
       initContainers:
         - name: fix-media-permissions
           image: busybox
-          command: ["sh", "-c", "chown 33:33 /media"]
+          command: ["sh", "-c", "chown 33:33 /media /family-history"]
           volumeMounts:
             - name: jellyfin-media
               mountPath: /media
+            - name: family-history
+              mountPath: /family-history
       containers:
         - name: nextcloud
           image: nextcloud:33-apache
@@ -68,6 +70,8 @@ spec:
               mountPath: /var/www/html
             - name: jellyfin-media
               mountPath: /media
+            - name: family-history
+              mountPath: /family-history
             - name: nextcloud-extra-config
               mountPath: /var/www/html/config/disable-bruteforce.config.php
               subPath: disable-bruteforce.config.php
@@ -108,6 +112,10 @@ spec:
         - name: jellyfin-media
           hostPath:
             path: /data/media
+            type: DirectoryOrCreate
+        - name: family-history
+          hostPath:
+            path: /data/family-history
             type: DirectoryOrCreate
         - name: nextcloud-extra-config
           configMap:

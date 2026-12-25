@@ -21,6 +21,7 @@ resources:
   - certificates/lathibandolaise-prod.yaml
   - certificates/dbgate.yaml
   - certificates/actual-budget.yaml
+  - certificates/family-history.yaml
   # metrics-tls lives in the `monitoring` namespace, which is removed while the
   # monitoring stack is disabled (see templates/kustomization.yaml). Re-enable
   # this together with the monitoring stack.

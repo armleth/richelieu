@@ -350,6 +350,34 @@ resource "authentik_policy_binding" "dbgate_dev" {
   order  = 1
 }
 
+# --- Family History (admin + family groups) ---
+
+resource "authentik_provider_proxy" "family_history" {
+  name               = "Family History"
+  authorization_flow = data.authentik_flow.default_authorization.id
+  invalidation_flow  = data.authentik_flow.default_invalidation.id
+  external_host      = "https://genealogy.${local.domain}"
+  mode               = "forward_single"
+}
+
+resource "authentik_application" "family_history" {
+  name              = "Family History"
+  slug              = "family-history"
+  protocol_provider = authentik_provider_proxy.family_history.id
+}
+
+resource "authentik_policy_binding" "family_history_admin" {
+  target = authentik_application.family_history.uuid
+  group  = authentik_group.admin.id
+  order  = 0
+}
+
+resource "authentik_policy_binding" "family_history_family" {
+  target = authentik_application.family_history.uuid
+  group  = authentik_group.family.id
+  order  = 1
+}
+
 # --- Embedded Outpost (serves /outpost.goauthentik.io/auth/traefik) ---
 
 resource "authentik_outpost" "embedded" {
@@ -368,5 +396,6 @@ resource "authentik_outpost" "embedded" {
     authentik_provider_proxy.lathibandolaise_prod.id,
     authentik_provider_proxy.dbgate.id,
     authentik_provider_proxy.unmanic.id,
+    authentik_provider_proxy.family_history.id,
   ]
 }

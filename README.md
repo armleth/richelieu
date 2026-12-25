@@ -12,7 +12,7 @@ GitOps infrastructure for a K3s single-node cluster. ArgoCD manages itself and a
 - **External Secrets Operator** (syncs Vault secrets to Kubernetes)
 - **CloudNativePG** (PostgreSQL operator -- manages Authentik's, Nextcloud's, and Lathibandolaise's databases)
 - **cert-manager** (automated TLS certificates via Let's Encrypt)
-- **Authentik** (centralized OIDC + proxy authentication for ArgoCD, Vault, Homepage, Bbox, Code Server, Lathibandolaise, DbGate, Actual Budget, and media stack)
+- **Authentik** (centralized OIDC + proxy authentication for ArgoCD, Vault, Homepage, Bbox, Code Server, Lathibandolaise, DbGate, Actual Budget, Family History, and media stack)
 - **Media stack** (Jellyfin, Radarr, Sonarr, Prowlarr, FlareSolverr, qBittorrent, Flood, Bazarr, Unmanic)
 - **Nextcloud** (file sync & sharing with Redis caching and PostgreSQL backend)
 - **Homepage** (OIDC-protected dashboard with per-service resource monitoring -- home.armleth.fr)
@@ -20,6 +20,7 @@ GitOps infrastructure for a K3s single-node cluster. ArgoCD manages itself and a
 - **Lathibandolaise** (test + prod deployments with CNPG Postgres, ForwardAuth via Authentik -- test.lathibandolaise.dev.armleth.fr / prod.lathibandolaise.dev.armleth.fr)
 - **DbGate** (OIDC-protected database browser for the Lathibandolaise PostgreSQL cluster -- db.lathibandolaise.dev.armleth.fr)
 - **Actual Budget** (self-hosted personal finance manager with native OIDC against Authentik, admin-only -- finances.armleth.fr)
+- **Family History** (static nginx serving a single HTML page from a Nextcloud external storage folder, ForwardAuth via Authentik -- genealogy.armleth.fr)
 - **Karakeep** (self-hosted bookmark manager with native OIDC against Authentik, admin-only -- bookmarks.armleth.fr)
 - **Monitoring** (kube-prometheus-stack + prometheus-blackbox-exporter; Grafana with native OIDC against Authentik, admin-only -- metrics.armleth.fr)
 - **Terraform** (Vault and Authentik configuration as code)
@@ -114,6 +115,11 @@ k8s/
       deployment.yaml                       # Karakeep web (ghcr.io/karakeep-app/karakeep, port 3000, OAUTH_WELLKNOWN_URL=Authentik)
       service.yaml                          # Karakeep Service (port 3000)
       ingress.yaml                          # IngressRoute for bookmarks.armleth.fr (plain HTTPS, no ForwardAuth)
+    family-history/                         # Static family history page (genealogy.armleth.fr, ForwardAuth via Authentik)
+      configmap.yaml                        # Nginx config (index thibaudon-family-history.html, gzip)
+      deployment.yaml                       # nginx:alpine serving /data/family-history (hostPath shared with Nextcloud, read-only)
+      service.yaml                          # Family History Service (port 80)
+      ingress.yaml                          # IngressRoute for genealogy.armleth.fr (ForwardAuth via Authentik)
     monitoring-config/                      # Local CRs for the monitoring stack (namespace: monitoring)
       namespace.yaml                        # monitoring Namespace
       external-secret.yaml                  # Grafana OIDC client secret (ExternalSecret from Vault: secret/grafana:oidc-client-secret)
@@ -368,12 +374,13 @@ Log in to `https://auth.armleth.fr` using a recovery link (see step 9).
   - `admin` -- full access (all services)
   - `bbox` -- Bbox access for non-admins
   - `dev` -- Code Server, Lathibandolaise (test/prod), DbGate
+  - `family` -- Family History
   - (Actual Budget is admin-only; no dedicated group)
   - `media` -- Radarr, Sonarr, Prowlarr, qBittorrent, Flood
 
   Groups are managed declaratively in `terraform/authentik/groups.tf`; only user creation and assignment is done via the UI.
 
-You can then log into ArgoCD, Vault, Bbox, Homepage, Code Server, Lathibandolaise, DbGate, Actual Budget, Karakeep, Grafana, and the media stack via the **Authentik** SSO option.
+You can then log into ArgoCD, Vault, Bbox, Homepage, Code Server, Lathibandolaise, DbGate, Actual Budget, Family History, Karakeep, Grafana, and the media stack via the **Authentik** SSO option.
 
 ## Adding a TLS certificate
 
@@ -557,6 +564,24 @@ DbGate is a web-based database browser at `https://db.lathibandolaise.dev.armlet
 ## Actual Budget
 
 Actual Budget is a self-hosted personal finance manager at `https://finances.armleth.fr`, deployed in the `actual-budget` namespace. It uses its bundled SQLite database (no CNPG cluster), persisted on a 10Gi RWO PVC mounted at `/data`. Authentication uses Actual Budget's native OpenID Connect integration against Authentik (`ACTUAL_LOGIN_METHOD=openid`); only users in the `admin` group are allowed by the Authentik application policy. The OIDC client secret is stored in Vault at `secret/actual-budget:oidc-client-secret` and surfaced to the pod via the `actual-budget-oidc` ExternalSecret. The Authentik application's redirect URI is `https://finances.armleth.fr/openid/callback`.
+
+## Family History
+
+Family History serves a single static page, `thibaudon-family-history.html`, at `https://genealogy.armleth.fr`, in the `family-history` namespace. An `nginx:alpine` pod mounts the `/data/family-history` hostPath read-only and serves that file as the index. Nextcloud mounts the same host directory at `/family-history`, so the file is managed from Nextcloud and no shell access to the node is needed. Access is through ForwardAuth (Authentik application `family-history`, groups `admin` and `family`).
+
+DNS: add an A/CNAME record for `genealogy.armleth.fr` pointing to the server.
+
+To publish or update the page:
+
+1. In Nextcloud, make sure **External storage support** is enabled (see "Adding media via Nextcloud").
+2. Go to **Administration Settings > External storage** and add a storage:
+   - **Folder name**: `Family History`
+   - **External storage**: Local
+   - **Configuration**: `/family-history`
+   - **Available for**: admin only (or restrict as needed)
+3. Upload `thibaudon-family-history.html` into the `Family History` folder. It is served immediately; replacing the file updates the page.
+
+The page is ~160 MB of HTML, so nginx gzips responses. It loads Leaflet and d3 from unpkg.com and cdn.jsdelivr.net, so viewers need internet access.
 
 ## Karakeep
 

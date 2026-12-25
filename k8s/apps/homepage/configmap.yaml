@@ -146,6 +146,13 @@ data:
             namespace: bbox
             app: bbox-proxy
             podSelector: "app=bbox-proxy"
+        - Family History:
+            icon: mdi-family-tree
+            href: https://genealogy.armleth.fr
+            description: Thibaudon family history
+            namespace: family-history
+            app: family-history
+            podSelector: "app=family-history"
         - Actual Budget:
             icon: actual-budget.png
             href: https://finances.armleth.fr
