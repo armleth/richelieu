@@ -1,0 +1,66 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: datadog
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://helm.datadoghq.com
+    chart: datadog
+    targetRevision: 3.293.1
+    helm:
+      values: |
+        datadog:
+          site: datadoghq.eu
+          clusterName: richelieu
+          apiKeyExistingSecret: datadog-secret
+          criSocketPath: /run/k3s/containerd/containerd.sock
+          kubelet:
+            tlsVerify: false
+          logs:
+            enabled: true
+            containerCollectAll: true
+          apm:
+            socketEnabled: false
+            instrumentation:
+              skipKPITelemetry: true
+          discovery:
+            enabled: false
+          dataPlane:
+            enabled: false
+          operator:
+            enabled: false
+          orchestratorExplorer:
+            enabled: false
+        clusterAgent:
+          tokenExistingSecret: datadog-secret
+          resources:
+            requests:
+              memory: 64Mi
+              cpu: 25m
+            limits:
+              memory: 256Mi
+        agents:
+          containers:
+            agent:
+              resources:
+                requests:
+                  memory: 192Mi
+                  cpu: 50m
+                limits:
+                  memory: 512Mi
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: datadog
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -41,6 +41,7 @@ k8s/
         patch-argocd-cm.yaml                # Admin account + URL + OIDC config (Authentik)
         patch-argocd-cmd-params-cm.yaml     # server.insecure (TLS at Traefik)
         patch-argocd-rbac-cm.yaml           # RBAC: Authentik admin -> role:admin
+        patch-argocd-datadog-checks.yaml    # Datadog autodiscovery annotations (argocd check on each component's metrics port)
       templates/                            # App-of-apps Application CRs
     vault-config/
       ingress.yaml                          # IngressRoute for vault.armleth.fr
@@ -127,6 +128,9 @@ k8s/
       servicemonitor-argocd.yaml            # ServiceMonitor for ArgoCD metrics services
       probes.yaml                           # Three blackbox Probe CRs (open / protected / media)
       dashboard-energy.yaml                 # Custom Grafana dashboard ConfigMap (auto-loaded by sidecar via grafana_dashboard=1 label)
+    datadog-config/                         # Local CRs for the Datadog Agent (namespace: datadog)
+      namespace.yaml                        # datadog Namespace
+      external-secret.yaml                  # API key + Cluster Agent token (ExternalSecret from Vault: secret/datadog)
   charts/
     scaphandre/                             # Vendored copy of hubblo-org/scaphandre v1.0.2 Helm chart with policy/v1beta1 PSP removed (deleted from K8s 1.25). See chart README for rationale and bump procedure.
 terraform/
@@ -255,6 +259,9 @@ kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" sh -c '
     nextauth-secret="$(openssl rand -hex 32)" \
     meili-master-key="$(openssl rand -base64 36 | tr -d "\n")" \
     oidc-client-secret=""
+  vault kv put secret/datadog \
+    api-key="<datadog-api-key>" \
+    cluster-agent-token="$(openssl rand -hex 16)"
 '
 ```
 
@@ -673,6 +680,36 @@ boot.kernelModules = [ "intel_rapl_common" "intel_rapl_msr" ];
 ```
 
 Without this, the Scaphandre pod runs but every `scaph_*_microwatts` metric reports `0`. After editing `configuration.nix`, run `sudo nixos-rebuild switch` and the pod will start producing real readings on its next scrape.
+
+## Datadog
+
+The Datadog Agent ships node, Kubernetes and ArgoCD metrics plus all container logs to the Datadog dogfooding org (`site: datadoghq.eu`, cluster name `richelieu`). It is deployed as the official `datadog` Helm chart (ArgoCD Application `datadog`, namespace `datadog`) plus a sibling Kustomize app (`datadog-config`) that holds the Namespace and the ExternalSecret.
+
+| Component | Purpose |
+|---|---|
+| Node Agent (DaemonSet, single `agent` container) | Host, kubelet and container metrics, container logs (`containerCollectAll`), autodiscovered checks (ArgoCD) |
+| Cluster Agent (Deployment) | `kubernetes_state_core` (pod restarts, CrashLoopBackOff, OOMKilled, pending pods) and Kubernetes events |
+
+The values are tuned for the memory-constrained node: APM, service discovery (system-probe), the agent-data-plane sidecar, the bundled Datadog Operator and the orchestrator explorer are disabled. The kubelet TLS check is off (`kubelet.tlsVerify: false`) because the K3s kubelet cert is signed by the K3s CA, and the CRI socket points at K3s' containerd (`/run/k3s/containerd/containerd.sock`).
+
+**ArgoCD.** `k8s/apps/argocd/patches/patch-argocd-datadog-checks.yaml` adds `ad.datadoghq.com/<container>.checks` annotations to the application controller (`:8082`), API server (`:8083`), repo server (`:8084`), ApplicationSet controller (`:8080`) and notifications controller (`:9001`), so the node Agent runs the `argocd` check against each metrics port. Sync and health status come in as the `sync_status` / `health_status` tags on `argocd.app_controller.app.info` (e.g. monitor `health_status:degraded` per `name`); failed syncs show on `argocd.app_controller.app.sync.count` with `phase:failed`/`phase:error`.
+
+**Secrets.** Vault `secret/datadog` holds `api-key` (from Datadog > Organization Settings > API Keys) and `cluster-agent-token` (random, at least 32 characters). Both end up in the `datadog-secret` Secret. The token is pinned in Vault because the chart otherwise generates a random one per render, which ArgoCD would see as permanent drift. Seeded by `setup.sh` step 7, or manually:
+
+```bash
+kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
+  DD_API_KEY="<datadog-api-key>" DD_CLUSTER_AGENT_TOKEN="$(openssl rand -hex 16)" \
+  sh -c 'vault kv put secret/datadog api-key="$DD_API_KEY" cluster-agent-token="$DD_CLUSTER_AGENT_TOKEN"'
+```
+
+**Verify.**
+
+```bash
+kubectl -n datadog wait --for=condition=Ready pods --all --timeout=300s
+kubectl -n datadog exec ds/datadog -c agent -- agent status | grep -A8 -E "^    (argocd|kubelet|containerd)"
+kubectl -n datadog exec deploy/datadog-cluster-agent -- datadog-cluster-agent status | grep -A6 kubernetes_state_core
+kubectl -n datadog top pods
+```
 
 ## Jellyfin hardware acceleration
 

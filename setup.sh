@@ -335,6 +335,13 @@ step_seed_secrets() {
     echo
     [[ -z "$git_pat" ]] && die "git PAT is required"
 
+    printf '    A Datadog API key is required for the Datadog Agent\n'
+    printf '    (Organization Settings > API Keys in the datadoghq.eu org).\n'
+    local datadog_api_key
+    read -r -s -p "    Datadog API key (input hidden): " datadog_api_key
+    echo
+    [[ -z "$datadog_api_key" ]] && die "Datadog API key is required"
+
     # Generate random values on the workstation (openssl may not exist in
     # the Vault/OpenBao container image). Pass everything to the pod as env
     # vars so no secret ever appears on a command line.
@@ -342,6 +349,7 @@ step_seed_secrets() {
     local nextcloud_admin_password nextcloud_db_password
     local lathibandolaise_db_password
     local karakeep_nextauth_secret karakeep_meili_master_key
+    local datadog_cluster_agent_token
     authentik_admin_password=$(openssl rand -base64 24)
     authentik_secret_key=$(openssl rand -base64 60 | tr -d '\n')
     authentik_db_password=$(openssl rand -base64 24)
@@ -350,6 +358,7 @@ step_seed_secrets() {
     lathibandolaise_db_password=$(openssl rand -base64 24)
     karakeep_nextauth_secret=$(openssl rand -hex 32)
     karakeep_meili_master_key=$(openssl rand -base64 36 | tr -d '\n')
+    datadog_cluster_agent_token=$(openssl rand -hex 16)
 
     # Karakeep's OIDC client secret is filled in by step 10 (after
     # terraform/authentik runs). We pre-seed an empty placeholder so the
@@ -368,6 +377,8 @@ step_seed_secrets() {
             LATHIBANDOLAISE_GIT_PAT="$git_pat" \
             KARAKEEP_NEXTAUTH_SECRET="$karakeep_nextauth_secret" \
             KARAKEEP_MEILI_MASTER_KEY="$karakeep_meili_master_key" \
+            DATADOG_API_KEY="$datadog_api_key" \
+            DATADOG_CLUSTER_AGENT_TOKEN="$datadog_cluster_agent_token" \
         sh -c '
             set -e
             vault kv put secret/authentik \
@@ -385,6 +396,9 @@ step_seed_secrets() {
                 nextauth-secret="$KARAKEEP_NEXTAUTH_SECRET" \
                 meili-master-key="$KARAKEEP_MEILI_MASTER_KEY" \
                 oidc-client-secret=""
+            vault kv put secret/datadog \
+                api-key="$DATADOG_API_KEY" \
+                cluster-agent-token="$DATADOG_CLUSTER_AGENT_TOKEN"
         '
 }
 

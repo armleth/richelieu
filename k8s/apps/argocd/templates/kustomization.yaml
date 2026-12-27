@@ -20,6 +20,8 @@ resources:
   # - dbgate.yaml
   - actual-budget.yaml
   - family-history.yaml
+  - datadog-config.yaml
+  - datadog.yaml
   # Monitoring stack temporarily disabled to free RAM on the memory-constrained
   # node (~7.5 GiB). This prunes kube-prometheus-stack (Prometheus + Grafana),
   # prometheus-blackbox-exporter, scaphandre and monitoring-config, including
