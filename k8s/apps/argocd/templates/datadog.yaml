@@ -37,6 +37,8 @@ spec:
             enabled: false
           orchestratorExplorer:
             enabled: false
+            kubelet_configuration_check:
+              enabled: false
         clusterAgent:
           tokenExistingSecret: datadog-secret
           resources:
