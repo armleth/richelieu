@@ -22,7 +22,7 @@ GitOps infrastructure for a K3s single-node cluster. ArgoCD manages itself and a
 - **Actual Budget** (self-hosted personal finance manager with native OIDC against Authentik, admin-only -- finances.armleth.fr)
 - **Family History** (static nginx serving a single HTML page from a Nextcloud external storage folder, ForwardAuth via Authentik -- genealogy.armleth.fr)
 - **Karakeep** (self-hosted bookmark manager with native OIDC against Authentik, admin-only -- bookmarks.armleth.fr)
-- **Monitoring** (kube-prometheus-stack + prometheus-blackbox-exporter; Grafana with native OIDC against Authentik, admin-only -- metrics.armleth.fr)
+- **Datadog** (Datadog Agent + Cluster Agent: node, Kubernetes and ArgoCD metrics plus container logs, sent to datadoghq.eu)
 - **Terraform** (Vault and Authentik configuration as code)
 
 ## Repository structure
@@ -121,18 +121,9 @@ k8s/
       deployment.yaml                       # nginx:alpine serving /data/family-history (hostPath shared with Nextcloud, read-only)
       service.yaml                          # Family History Service (port 80)
       ingress.yaml                          # IngressRoute for genealogy.armleth.fr (ForwardAuth via Authentik)
-    monitoring-config/                      # Local CRs for the monitoring stack (namespace: monitoring)
-      namespace.yaml                        # monitoring Namespace
-      external-secret.yaml                  # Grafana OIDC client secret (ExternalSecret from Vault: secret/grafana:oidc-client-secret)
-      ingressroute-grafana.yaml             # IngressRoute for metrics.armleth.fr (Grafana, native OIDC inside the app)
-      servicemonitor-argocd.yaml            # ServiceMonitor for ArgoCD metrics services
-      probes.yaml                           # Three blackbox Probe CRs (open / protected / media)
-      dashboard-energy.yaml                 # Custom Grafana dashboard ConfigMap (auto-loaded by sidecar via grafana_dashboard=1 label)
     datadog-config/                         # Local CRs for the Datadog Agent (namespace: datadog)
       namespace.yaml                        # datadog Namespace
       external-secret.yaml                  # API key + Cluster Agent token (ExternalSecret from Vault: secret/datadog)
-  charts/
-    scaphandre/                             # Vendored copy of hubblo-org/scaphandre v1.0.2 Helm chart with policy/v1beta1 PSP removed (deleted from K8s 1.25). See chart README for rationale and bump procedure.
 terraform/
   vault/                                    # KV v2, K8s auth, ESO role, admin policy, OIDC auth
   authentik/                                # Groups, OIDC providers, proxy providers (incl. Lathibandolaise), applications, policy bindings
@@ -334,7 +325,6 @@ terraform apply
 ARGOCD_CLIENT_SECRET=$(terraform output -raw argocd_client_secret)
 VAULT_CLIENT_SECRET=$(terraform output -raw vault_client_secret)
 ACTUAL_BUDGET_CLIENT_SECRET=$(terraform output -raw actual_budget_client_secret)
-GRAFANA_CLIENT_SECRET=$(terraform output -raw grafana_client_secret)
 KARAKEEP_CLIENT_SECRET=$(terraform output -raw karakeep_client_secret)
 cd ../..
 
@@ -344,10 +334,6 @@ kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
 kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
   ACTUAL_BUDGET_CLIENT_SECRET="$ACTUAL_BUDGET_CLIENT_SECRET" \
   sh -c 'vault kv put secret/actual-budget oidc-client-secret="$ACTUAL_BUDGET_CLIENT_SECRET"'
-
-kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
-  GRAFANA_CLIENT_SECRET="$GRAFANA_CLIENT_SECRET" \
-  sh -c 'vault kv put secret/grafana oidc-client-secret="$GRAFANA_CLIENT_SECRET"'
 
 # Karakeep: patch (don't overwrite) so we keep nextauth-secret / meili-master-key
 kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
@@ -359,8 +345,6 @@ kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
   vault kv get -field=oidc-client-secret secret/argocd
 kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
   vault kv get -field=oidc-client-secret secret/actual-budget
-kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
-  vault kv get -field=oidc-client-secret secret/grafana
 kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
   vault kv get -field=oidc-client-secret secret/karakeep
 
@@ -387,7 +371,7 @@ Log in to `https://auth.armleth.fr` using a recovery link (see step 9).
 
   Groups are managed declaratively in `terraform/authentik/groups.tf`; only user creation and assignment is done via the UI.
 
-You can then log into ArgoCD, Vault, Bbox, Homepage, Code Server, Lathibandolaise, DbGate, Actual Budget, Family History, Karakeep, Grafana, and the media stack via the **Authentik** SSO option.
+You can then log into ArgoCD, Vault, Bbox, Homepage, Code Server, Lathibandolaise, DbGate, Actual Budget, Family History, Karakeep, and the media stack via the **Authentik** SSO option.
 
 ## Adding a TLS certificate
 
@@ -598,89 +582,6 @@ Authentication uses Karakeep's native OAuth/OIDC provider (`OAUTH_WELLKNOWN_URL=
 
 `secret/karakeep` is seeded with random `nextauth-secret` and `meili-master-key` values during `setup.sh` step 7; the `oidc-client-secret` field is filled in by step 10 (`vault kv patch`) once the Authentik provider exists. Until step 10 runs, the karakeep pod will be `CrashLoopBackOff`.
 
-## Monitoring
-
-> **Currently disabled to save RAM.** The stack is commented out of the app-of-apps until the node has more memory (see [Freeing RAM under pressure](#freeing-ram-under-pressure)). To re-enable, uncomment the two blocks below and `git push` -- ArgoCD recreates everything (data PVCs were pruned, so history starts fresh):
-> - `k8s/apps/argocd/templates/kustomization.yaml` -- `monitoring.yaml` + `monitoring-config.yaml`
-> - `k8s/apps/cert-manager-config/kustomization.yaml` -- `certificates/metrics.yaml` (its `metrics-tls` cert lives in the `monitoring` namespace)
-
-A lightweight observability stack runs in the `monitoring` namespace, deployed as three Helm-based ArgoCD Applications (`kube-prometheus-stack`, `prometheus-blackbox-exporter`, `scaphandre`) plus a sibling Kustomize app (`monitoring-config`) that holds the local CRs (Namespace, ExternalSecret, IngressRoute, ServiceMonitor, Probes).
-
-| Component | Purpose |
-|---|---|
-| Prometheus | Metrics database, 7d retention, 5Gi PVC, internal-only (no ingress) |
-| Grafana | Visualization at `metrics.armleth.fr`, 1Gi PVC, native OIDC against Authentik (admin-only) |
-| node-exporter | Host CPU / memory / disk / network metrics |
-| kube-state-metrics | Kubernetes object state metrics |
-| prometheus-blackbox-exporter | HTTP uptime probing of public services |
-| scaphandre | Host / per-process electrical power consumption (Intel/AMD RAPL) for energy-cost tracking |
-
-Alertmanager and the K3s-incompatible scrape targets (`kubeControllerManager`, `kubeScheduler`, `kubeProxy`, `kubeEtcd`) are disabled.
-
-**OIDC bootstrap** (covered by `setup.sh` step 10, but if redoing manually):
-
-```bash
-GRAFANA_CLIENT_SECRET=$(cd terraform/authentik && terraform output -raw grafana_client_secret)
-
-kubectl exec -n vault vault-0 -- env VAULT_TOKEN="$VAULT_TOKEN" \
-  GRAFANA_CLIENT_SECRET="$GRAFANA_CLIENT_SECRET" \
-  sh -c 'vault kv put secret/grafana oidc-client-secret="$GRAFANA_CLIENT_SECRET"'
-```
-
-**Authentication.** Grafana uses the OIDC `generic_oauth` provider (not Traefik ForwardAuth -- the IngressRoute therefore has no `authentik-forward-auth` middleware). The Authentik application is bound to the `admin` group; the `role_attribute_path` JMESPath expression `contains(groups[*], 'admin') && 'Admin' || 'Viewer'` maps `admin`-group members to Grafana's `Admin` role and any other authenticated user to `Viewer`.
-
-**Prometheus access.** Prometheus has no ingress. To reach the UI:
-
-```bash
-kubectl -n monitoring port-forward svc/kube-prometheus-stack-prometheus 9090:9090
-# then open http://localhost:9090/targets
-```
-
-**Recommended dashboards** (Grafana > Dashboards > Import):
-
-- Node Exporter Full -- ID `1860`
-- Kubernetes / Compute Resources / Cluster (kube-state-metrics) -- bundled
-- ArgoCD -- ID `14584`
-- Blackbox Exporter -- ID `7587`
-- **Energy / Power consumption** -- bundled in this repo at `k8s/apps/monitoring-config/dashboard-energy.yaml`, auto-loaded by the Grafana sidecar (ConfigMap labeled `grafana_dashboard: "1"`). Replaces the upstream community dashboard `13845`, which depends on `exe=` exact-match labels (`exe="prometheus"`, `exe=~"etcd|kube-apiserver|..."`) that never match on NixOS (where `exe` is a `/nix/store/<hash>-<name>/bin/<name>` path) or on K3s (where the whole control plane is one `k3s server` process).
-
-**Energy / cost tracking.** Scaphandre runs as a DaemonSet and reads CPU power directly from RAPL counters. Key metrics:
-
-- `scaph_host_power_microwatts` -- total host power draw (uW), from RAPL PSYS on Skylake+ Intel
-- `scaph_process_power_consumption_microwatts{exe, cmdline, pid}` -- per-process attribution
-
-The bundled dashboard exposes:
-
-- **Host power (RAPL PSYS)** -- live host reading, in W.
-- **Sum of process power** -- `sum(scaph_process_power_consumption_microwatts) / 1e6`, should track the host reading.
-- **Est. wall-plug power (x1.4)** -- RAPL PSYS multiplied by 1.4 to model PSU losses + components outside PSYS (fans, NVMe, NICs, board VRMs). The 1.4 factor combines (a) ~85 % typical 80 PLUS Bronze/Silver PSU efficiency (~1.18x) and (b) ~15-20 % additional draw from non-PSYS components, consistent with Khan et al., "How Much Power Does Your Server Consume? Estimating Wall Socket Power Using RAPL Measurements" (Springer, 2016) and "RAPL in Action" (ACM TOMPECS, 2018), which establish a strong but offset-bearing correlation between RAPL and wall-socket power. Calibrate against a smart plug for higher accuracy.
-- **Est. daily energy at the wall** -- `avg_over_time(scaph_host_power_microwatts[24h]) * 1.4 * 24 / 1000 / 1e6` in kWh; multiply by your `EUR/kWh` to get monthly cost.
-- Per-component power (k3s, prometheus, grafana, scaphandre, containerd, postgres) using `cmdline=~`-style regex.
-- Top processes by current power.
-
-Cost example (replace `0.20` by your `EUR/kWh` rate):
-
-```promql
-# Energy used over the dashboard time range, in kWh (host RAPL only)
-sum_over_time(scaph_host_power_microwatts[$__range]) / 1e6 / 3600 / 1000
-
-# Same, scaled to estimated wall-plug consumption
-sum_over_time(scaph_host_power_microwatts[$__range]) / 1e6 / 3600 / 1000 * 1.4
-
-# Estimated wall-plug cost over the range, EUR
-sum_over_time(scaph_host_power_microwatts[$__range]) / 1e6 / 3600 / 1000 * 1.4 * 0.20
-```
-
-RAPL requires CPU support (Intel since Sandy Bridge / AMD since Zen). Scaphandre runs privileged to read MSRs.
-
-**Host prerequisite (NixOS).** The host kernel must expose RAPL via `/sys/class/powercap/intel-rapl`. On NixOS this means loading the appropriate modules in `configuration.nix`:
-
-```nix
-boot.kernelModules = [ "intel_rapl_common" "intel_rapl_msr" ];
-```
-
-Without this, the Scaphandre pod runs but every `scaph_*_microwatts` metric reports `0`. After editing `configuration.nix`, run `sudo nixos-rebuild switch` and the pod will start producing real readings on its next scrape.
-
 ## Datadog
 
 The Datadog Agent ships node, Kubernetes and ArgoCD metrics plus all container logs to the Datadog dogfooding org (`site: datadoghq.eu`, cluster name `richelieu`). It is deployed as the official `datadog` Helm chart (ArgoCD Application `datadog`, namespace `datadog`) plus a sibling Kustomize app (`datadog-config`) that holds the Namespace and the ExternalSecret.
@@ -868,7 +769,7 @@ Common failure: `Default encoder for format mp4 (codec none) is probably disable
 
 ## Host / kernel tuning
 
-The K3s node is memory-constrained (~7.5 GiB for the full ArgoCD + monitoring + media + auth + databases stack), so the host has to be tuned to avoid swap thrashing. The relevant block lives in [`configuration.nix`](configuration.nix):
+The K3s node is memory-constrained (~7.5 GiB for the full ArgoCD + media + auth + databases stack), so the host has to be tuned to avoid swap thrashing. The relevant block lives in [`configuration.nix`](configuration.nix):
 
 ```nix
 boot.kernel.sysctl = {
@@ -883,7 +784,7 @@ Why these values:
 
 - **`vm.swappiness=10`** (default 60). With the default value, the kernel happily swaps out anonymous pages even when there's some RAM free, in order to grow the file-cache. On a tight node that means cluster-critical processes (`k3s-server` chiefly) end up with hundreds of MiB to >1 GiB on disk, every API call has to page them back in, and the VM stalls on swap I/O (`/proc/pressure/io full` was hitting ~33% sustained). At `10`, the kernel only swaps under real memory pressure and prefers to reclaim file-cache first. Swap is still kept enabled as a safety net so OOM-killer is the last resort, not the first.
 - **`vm.vfs_cache_pressure=50`** (default 100). Tells the kernel to hold on to dentry/inode caches longer; cheap to keep, expensive to rebuild on every `ls` / config-map mount.
-- **`vm.dirty_ratio=10` / `vm.dirty_background_ratio=5`** (defaults 20 / 10). Caps the amount of dirty pages before writeback starts, so a Prometheus WAL flush or a large `git clone` in argocd-repo-server can't accumulate enough dirty pages to stall the whole VM at once.
+- **`vm.dirty_ratio=10` / `vm.dirty_background_ratio=5`** (defaults 20 / 10). Caps the amount of dirty pages before writeback starts, so a large `git clone` in argocd-repo-server can't accumulate enough dirty pages to stall the whole VM at once.
 
 These are applied by `nixos-rebuild switch` (no reboot needed -- `boot.kernel.sysctl` is wired to `systemd-sysctl` and reloaded on activation, despite the `boot.` prefix). Verify with:
 
@@ -900,18 +801,17 @@ ssh <server> 'sysctl vm.swappiness vm.vfs_cache_pressure vm.dirty_ratio vm.dirty
 When the working set exceeds RAM the node starts swap-thrashing, and the failure mode is **not** obvious from `kubectl` -- the symptom is systemic slowness, not a single crashed pod:
 
 - `kubectl top node` shows CPU pegged near 100% while `kubectl top pod -A` shows every pod using <1 core combined. The missing CPU is host-side `kswapd` + I/O wait, which is not charged to any container.
-- In-cluster DNS starts timing out (`Temporary failure in name resolution`), the API server times out mid-request (`resource quota evaluation timed out`, `context deadline exceeded`), pods get stuck `Terminating`, and controllers with tight probes crash-loop (cnpg operator, kube-state-metrics). A pod can even read `1/1` in `kubectl get pods` while its pod-level `Ready` condition is stuck `False`, silently dropping it from its Service's endpoints.
+- In-cluster DNS starts timing out (`Temporary failure in name resolution`), the API server times out mid-request (`resource quota evaluation timed out`, `context deadline exceeded`), pods get stuck `Terminating`, and controllers with tight probes crash-loop (cnpg operator). A pod can even read `1/1` in `kubectl get pods` while its pod-level `Ready` condition is stuck `False`, silently dropping it from its Service's endpoints.
 
-The single biggest lever is to drop the monitoring stack (~1.3 GiB: Prometheus alone is ~750 MiB). Do it through git (see [Monitoring](#monitoring)) so ArgoCD doesn't fight you. If the cluster is too wedged to sync, delete the Applications directly to match the committed state -- their finalizers cascade to the workloads:
+The fix is to drop optional apps by commenting them out of `k8s/apps/argocd/templates/kustomization.yaml` (as done for `code-server`, `lathibandolaise` and `dbgate`). Do it through git so ArgoCD doesn't fight you. If the cluster is too wedged to sync, delete the Applications directly to match the committed state -- their finalizers cascade to the workloads:
 
 ```bash
-kubectl delete application -n argocd \
-  kube-prometheus-stack prometheus-blackbox-exporter scaphandre monitoring-config
+kubectl delete application -n argocd <app>
 # if the API is timing out on the finalizer cascade, force-drop the heavy pods:
-kubectl delete pod -n monitoring --all --force --grace-period=0
+kubectl delete pod -n <namespace> --all --force --grace-period=0
 ```
 
-CPU drops back to ~20% within a minute or two of the working set fitting in RAM again, and DNS / API latency recover on their own. The `monitoring.coreos.com` CRDs are installed via Helm's `crds/` dir and are **not** ArgoCD-tracked, so removing the stack leaves them (and other apps' ServiceMonitors) intact.
+CPU drops back to ~20% within a minute or two of the working set fitting in RAM again, and DNS / API latency recover on their own.
 
 > Gotcha: `kubectl get ingressroute` resolves to the stale `traefik.containo.us` group and returns "No resources found" even when routes exist. Always query the real group: `kubectl get ingressroutes.traefik.io -A`.
 

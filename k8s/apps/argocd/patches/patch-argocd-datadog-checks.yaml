@@ -52,3 +52,13 @@ spec:
       annotations:
         ad.datadoghq.com/argocd-notifications-controller.checks: |
           {"argocd": {"init_config": {}, "instances": [{"notifications_controller_endpoint": "http://%%host%%:9001/metrics"}]}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: argocd-redis
+spec:
+  template:
+    metadata:
+      annotations:
+        ad.datadoghq.com/redis.metrics_exclude: "true"

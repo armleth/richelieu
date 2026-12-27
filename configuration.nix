@@ -10,12 +10,8 @@
     boot.loader.systemd-boot.enable = true;
     boot.loader.efi.canTouchEfiVariables = true;
 
-    # Enable Intel RAPL so /sys/class/powercap/intel-rapl/ is exposed,
-    # which Scaphandre reads to report electrical power consumption.
-    boot.kernelModules = [ "intel_rapl_common" "intel_rapl_msr" ];
-
     # Memory / swap tuning. The node only has ~7.5 GiB of RAM for the
-    # full K3s + ArgoCD + monitoring + media + auth stack, so it sits
+    # full K3s + ArgoCD + media + auth stack, so it sits
     # near saturation. With the kernel default vm.swappiness=60 the VM
     # spent ~36% of its time stalled on swap I/O (PSI io.full), which in
     # turn made kubelet miss heartbeats and the CNPG operator lose its
