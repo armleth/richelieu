@@ -25,6 +25,8 @@ spec:
           logs:
             enabled: true
             containerCollectAll: true
+          processAgent:
+            processCollection: true
           apm:
             socketEnabled: false
             instrumentation:
