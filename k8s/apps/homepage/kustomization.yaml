@@ -6,7 +6,19 @@ namespace: homepage
 
 resources:
   - rbac.yaml
-  - configmap.yaml
   - deployment.yaml
   - service.yaml
   - ingress.yaml
+
+# Generated so the name carries a content hash: the Deployment mounts the
+# files with subPath, which never sees in-place ConfigMap updates, so each
+# config change must roll the pod.
+configMapGenerator:
+  - name: homepage-config
+    files:
+      - config/kubernetes.yaml
+      - config/settings.yaml
+      - config/widgets.yaml
+      - config/services.yaml
+      - config/docker.yaml
+      - config/bookmarks.yaml
