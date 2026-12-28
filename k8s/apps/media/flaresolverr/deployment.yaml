@@ -18,7 +18,7 @@ spec:
     spec:
       containers:
         - name: flaresolverr
-          image: 21hsmw/flaresolverr:nodriver
+          image: ghcr.io/flaresolverr/flaresolverr:latest
           env:
             - name: TZ
               value: "Europe/Paris"
